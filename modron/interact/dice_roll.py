@@ -68,8 +68,9 @@ and to the channel in which you made the roll otherwise.
 
 *examples*
 
-A common dice roll without any special rolls: `$modron roll 1d20+1`
-A common dice roll, with a defined purpose: `$modron roll 10d6+5 sneak attack damage`
+A common dice roll without any special rolls: `$roll 1d20+1`
+A common dice roll, with a defined purpose to be logged: `$roll 10d6+5 sneak attack damage`
+A dice roll where Modron looks up values off your character sheet: `$roll dex save`
 
 Option flags alter rules when rolling. Example: rolling at disadvantage: `$roll -d 1d20+2`
 """
@@ -81,7 +82,7 @@ class DiceRollInteraction(InteractionModule):
     def __init__(self):
         super().__init__(
             "roll",
-            "Roll a set of dice. Ex: `/modron roll 1d20+4 --advantage`",
+            "Roll a set of dice. Ex: `$roll 1d20+4 --advantage`",
             _description,
         )
 
