@@ -7,5 +7,3 @@ dependencies:
   - pip
   - pip:
       - -e .
-      - -r requirements.txt
-      - -r test-requirements.txt
