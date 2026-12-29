@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import re
-from argparse import ArgumentParser, Namespace
+from argparse import ArgumentParser, ArgumentTypeError, Namespace
 from datetime import datetime
 from typing import List, Optional
 
@@ -22,6 +22,29 @@ from modron.characters.utils import list_available_characters, load_character
 logger = logging.getLogger(__name__)
 
 _private_channel_pattern = re.compile(r"(?:[-_]|^)gm(?:[-_]|$)")
+_max_rolls = 20
+_message_limit = 2000
+
+
+def _parse_dice(value: str) -> tuple[int, str]:
+    """Split a repeat prefix from a dice expression, leaving ability names alone."""
+    match = re.fullmatch(r"(\d+)[xX](.*)", value)
+    if match is None:
+        return 1, value
+
+    count = int(match[1])
+    dice = match[2]
+    if not 1 <= count <= _max_rolls:
+        raise ArgumentTypeError(f"Roll multiplier must be between 1 and {_max_rolls}.")
+    die = r"(?:[1-9]\d*)?d[1-9]\d*"
+    if not re.fullmatch(rf"{die}(?:\+{die})*(?:[+-]\d+)?", dice):
+        raise ArgumentTypeError("Expected dice after the multiplier, e.g. 3x1d20+2.")
+    # Even a single digit and its separator take three characters per die.
+    # Reject impossible requests before allocating the dice.
+    n_dice = sum(int(d["number"] or 1) for d in dice_regex.finditer(dice))
+    if count * n_dice * 3 > _message_limit:
+        raise ArgumentTypeError("Too many dice for one message. Try fewer dice.")
+    return count, dice
 
 
 def _render_dice_rolls(roll: DiceRoll) -> List[str]:
@@ -93,9 +116,11 @@ class DiceRollInteraction(InteractionModule):
             " list of dice. Separate multiple types of dice with a plus sign."
             ' For example, "1d6+4d6+4" would be accepted and "1d6+4d6 + 4"'
             " would not.\n"
+            f"Prefix the dice with a multiplier for up to {_max_rolls} independent "
+            "rolls, e.g. 3x1d20+2. "
             "Alternatively, you can omit the dice and instead have Modron lookup "
             'your roll modifier based on the purpose (e.g., "stealth")',
-            type=str,
+            type=_parse_dice,
         )
         parser.add_argument(
             "purpose",
@@ -238,11 +263,12 @@ class DiceRollInteraction(InteractionModule):
             character = args.character.lower()
 
         # Check if the user is requesting a roll by name
-        if dice_regex.match(args.dice) is None:
+        count, dice = args.dice
+        if dice_regex.match(dice) is None:
             logger.info(
                 "Dice did not match regex, attempting to match to character ability"
             )
-            ability_name = " ".join([args.dice] + args.purpose).lower()
+            ability_name = " ".join([dice] + args.purpose).lower()
 
             # Remove "at advantage" if is in the roll
             if ability_name.endswith("at advantage") or ability_name.endswith(
@@ -262,7 +288,7 @@ class DiceRollInteraction(InteractionModule):
             args.purpose = [ability_name]
 
             if ability_name == "luck":
-                args.dice = "1d20"
+                dice = "1d20"
                 args.purpose = ["luck"]
             else:
                 if character is None:
@@ -272,43 +298,49 @@ class DiceRollInteraction(InteractionModule):
                 sheet, _ = load_character(context.guild.id, character)
 
                 # Get the roll
-                args.dice = sheet.create_roll(ability_name)
+                dice = sheet.create_roll(ability_name)
                 logger.info(
                     f"Reformatted command to be for {ability_name} for {sheet.name}"
                 )
 
-        # Make the dice roll
-        roll = DiceRoll.make_roll(
-            args.dice,
-            advantage=args.advantage,
-            disadvantage=args.disadvantage,
-            reroll_ones=args.reroll_ones,
-            reroll_twos=args.reroll_twos,
-        )
+        rolls = [
+            DiceRoll.make_roll(
+                dice,
+                advantage=args.advantage,
+                disadvantage=args.disadvantage,
+                reroll_ones=args.reroll_ones,
+                reroll_twos=args.reroll_twos,
+            )
+            for _ in range(count)
+        ]
 
-        # Make the reply
+        # Route the whole set together, including when only the GM can see it.
         purpose = " ".join(args.purpose)
-        if len(purpose) > 0:
-            reply = (
-                f"<@!{context.author.id}> rolled for {purpose}\n"
-                f"{roll.roll_description} = *{roll.value}*"
-            )
-            logger.info(
-                f"{context.author.name} requested to roll {roll.roll_description} for {purpose}."
-                f" Result = {roll.value}"
-            )
+        description = rolls[0].roll_description
+        if count > 1:
+            description = f"{count}x {description}"
+        reply = f"<@!{context.author.id}> rolled "
+        if purpose:
+            reply += f"for {purpose}\n"
+        reply += description
+        if count == 1:
+            roll = rolls[0]
+            reply += f" = *{roll.value}*\nRolls: {', '.join(_render_dice_rolls(roll))}"
         else:
-            reply = f"<@!{context.author.id}> rolled {roll.roll_description} = *{roll.value}*"
-            logger.info(
-                f"{context.author.name} requested to roll {roll.roll_description}."
-                f" Result = {roll.value}"
-            )
-        reply += f"\nRolls: {', '.join(_render_dice_rolls(roll))}"
+            for i, roll in enumerate(rolls, 1):
+                values = ", ".join(_render_dice_rolls(roll))
+                reply += f"\n{i}. *{roll.value}* (Rolls: {values})"
+        if len(reply) > _message_limit:
+            await context.send("Too many results for one message. Try fewer rolls.")
+            return
+        logger.info(
+            f"{context.author.name} rolled {description} (purpose={purpose!r})."
+            f" Results = {[roll.value for roll in rolls]}"
+        )
 
         # Conditions which define where the dice roll is going
         blind_channel = (
-            " ".join(args.purpose).lower()
-            in config.team_options[context.guild.id].blind_rolls
+            purpose.lower() in config.team_options[context.guild.id].blind_rolls
         )
         force_blind = args.blind
         force_show = args.show
@@ -332,7 +364,7 @@ class DiceRollInteraction(InteractionModule):
 
             # Tell the user we are rolling blind
             await context.send(
-                f"<@!{context.author.id}> rolled {roll.roll_description}, and "
+                f"<@!{context.author.id}> rolled {description}, and "
                 "only the GM will see the result"
             )
             await channel.send(reply)
@@ -347,5 +379,5 @@ class DiceRollInteraction(InteractionModule):
             channel: TextChannel = utils.get(context.guild.channels, name=channel_name)
             await channel.send(reply)
 
-        # Log the dice roll
-        self.log_dice_roll(context, character, roll, purpose)
+        for roll in rolls:
+            self.log_dice_roll(context, character, roll, purpose)
