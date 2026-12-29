@@ -24,6 +24,12 @@ A few examples include:
    - `/modron roll 1d20+5`: Rolling a single D20
    - `/modron roll 4d6 -1`: Roll 4d6 and re-roll any dice that are 1 on the first roll
 
+To repeat a roll, prefix the dice with a count and `x`, without spaces.
+For example, `$roll 3x2d6+1 fire damage` gives three separate totals, each with its own
+pair of dice and +1 bonus. By comparison, `$roll 6d6+1` gives one total with one bonus.
+You can request up to 20 rolls in one message. Options such as `-a` and `--blind`
+apply to the entire set. Each roll is logged separately when tracking is enabled.
+
 The `/roll` command can lookup dice modifiers off of character sheets
 [if installed](installation.md#adding-character-sheets):
 
